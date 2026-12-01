@@ -128,7 +128,7 @@ nimble installUser   # copy plugin + .desktop file under ~/.local
 Try the menu without touching the panel (centered; exits when it closes):
 
 #+begin_src sh
-build/whisker-preview --stay --base:/plugins/plugin-5   # reads, never writes
+build/whisker-preview --stay --base:/plugins/plugin-4   # reads, never writes
 #+end_src
 
 The keybinding Win+Space in =~/.config/xfce4/labwc/rc.xml= runs the
@@ -157,6 +157,7 @@ After =nimble installUser=, add it next to the real one with
 | =src/whisker/related.nim=     | "Related" files: Zeitgeist + LocalSearch         |
 | =src/whisker/relatedmatch.nim= | Title and keyword choice for related files (unit-tested) |
 | =src/whisker/filematch.nim=   | File result filtering and ranking (unit-tested)  |
+| =src/whisker/calc.nim=        | Quick calculations in the search (unit-tested)   |
 | =src/whisker/settingskeywords.nim= | Extra search keywords for settings dialogs |
 | =src/whisker/commands.nim=    | Session command buttons, confirmation countdown  |
 | =src/whisker/store.nim=       | Favorites and recent in xfconf                   |
@@ -229,6 +230,27 @@ inside the real panel.
 Test helpers in =tools/=: =vclick= (pointer) and =vkey= (keys). =vkey= exists
 because =wtype= sends every key with timestamp 0, which GTK menus ignore,
 so popups looked dead under test.
+
+** Quick calculations (2026-12-01)
+
+Typing arithmetic into the search, such as =2*5=, =5/12= or =(1+2)^3=, shows a
+"Calculator" row with the result above the other results, already selected.
+
+- *Enter* (or a click) copies the result to the clipboard and closes the
+  menu.
+- *Tab* (or a right click) opens the actions panel: /Copy Result/ or /Copy
+  Expression and Result/ (=5/12 = 0.4166666667=).
+- Operators: =+ - * / %= (remainder), =^= or =**= (power), parentheses,
+  unary minus, decimals; =x=, =×= and =÷= work too. Whole results print
+  without a decimal point, others to 10 significant digits.
+- Only text made of digits, operators and parentheses counts, with at least
+  one operator, so =7-zip= or =5= still search normally. While an expression
+  is unfinished (=2*=), the "No applications found" search actions and the
+  file search stay out of the way.
+
+Checked in the isolated session: =5/12= and =(1+2)*3= show their results;
+Enter copied =9= and the panel's second action copied =5/12 = 0.4166666667=
+(=wl-paste=); =term= still searches normally. Unit tests: =tests/tcalc.nim=.
 
 ** Known differences from upstream
 

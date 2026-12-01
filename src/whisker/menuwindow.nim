@@ -8,7 +8,7 @@
 ## edges, drag and drop, the tree and list views.
 
 import std/[os, strutils]
-import ./[apps, commands, config, elements, filematch, filesearch, glib, gtk,
+import ./[apps, calc, commands, config, elements, filematch, filesearch, glib, gtk,
   iconrenderer, related, search, store, xfce]
 
 type
@@ -27,7 +27,7 @@ type
     selected: int ## Remembered while another page is on top of this one.
     token: int ## Identifies a file's page to the related-files lookup.
   Section = enum ## The parts of the search page, top to bottom.
-    secApps, secSettings, secFiles
+    secCalc, secApps, secSettings, secFiles
   Move = enum
     mvUp, mvDown, mvLeft, mvRight
   PositionProc* = proc (data: pointer, window: GtkWidget, x, y: var cint)
@@ -50,6 +50,9 @@ type
     actionsReturn: string ## Stack page to go back to when the panel closes.
     relatedToken: int ## Last token handed to `findRelated`.
     searchPane: GtkWidget ## Scrolled container of the search grid.
+    calcBox, calcList: GtkWidget ## The quick-calculation result.
+    calcRows: seq[GtkWidget]
+    calcText, calcResult: string ## The expression and its value.
     settingsBox, settingsList: GtkWidget
     settingRows: seq[GtkWidget]
     settingItems: seq[Element] ## Launchers of the rows in `settingsList`.
@@ -152,7 +155,10 @@ proc freePaths(list: ptr GList) =
 proc searchView(menu: MenuWindow): GtkWidget = menu.views[pkSearch]
 
 proc listOf(menu: MenuWindow, section: Section): GtkWidget =
-  if section == secSettings: menu.settingsList else: menu.filesList
+  case section
+  of secCalc: menu.calcList
+  of secSettings: menu.settingsList
+  else: menu.filesList
 
 proc sectionLen(menu: MenuWindow, section: Section): int =
   case section
@@ -160,6 +166,7 @@ proc sectionLen(menu: MenuWindow, section: Section): int =
     let model = gtk_icon_view_get_model(menu.searchView)
     if model != nil:
       result = int(gtk_tree_model_iter_n_children(model, nil))
+  of secCalc: result = menu.calcRows.len
   of secSettings: result = menu.settingRows.len
   of secFiles: result = menu.fileRows.len
 
@@ -193,6 +200,8 @@ proc setCursor(menu: MenuWindow, section: Section, index: int) =
     return
   if section != secApps:
     gtk_icon_view_unselect_all(menu.searchView)
+  if section != secCalc:
+    gtk_list_box_unselect_all(menu.calcList)
   if section != secSettings:
     gtk_list_box_unselect_all(menu.settingsList)
   if section != secFiles:
@@ -204,6 +213,8 @@ proc setCursor(menu: MenuWindow, section: Section, index: int) =
     gtk_icon_view_select_path(menu.searchView, path)
     gtk_icon_view_scroll_to_path(menu.searchView, path, 1, 0.5, 0.5)
     gtk_tree_path_free(path)
+  of secCalc:
+    gtk_list_box_select_row(menu.calcList, menu.calcRows[index])
   of secSettings:
     gtk_list_box_select_row(menu.settingsList, menu.settingRows[index])
   of secFiles:
@@ -261,6 +272,12 @@ proc moveCursor(menu: MenuWindow, move: Move): bool =
       if index >= columns:
         menu.setCursor(secApps, index - columns)
         result = true
+      else:
+        let previous = menu.neighbour(secApps, -1)
+        if previous >= 0:
+          menu.setCursor(Section(previous),
+              menu.sectionLen(Section(previous)) - 1)
+          result = true
     of mvDown:
       if index + columns < count:
         menu.setCursor(secApps, index + columns)
@@ -275,7 +292,7 @@ proc moveCursor(menu: MenuWindow, move: Move): bool =
           menu.gridColumn = index mod columns # Up returns to this column.
           menu.setCursor(Section(next), 0)
           result = true
-  of secSettings, secFiles:
+  of secCalc, secSettings, secFiles:
     case move
     of mvUp:
       if index > 0:
@@ -300,6 +317,7 @@ proc moveCursor(menu: MenuWindow, move: Move): bool =
       else:
         let next = menu.neighbour(section, +1)
         if next >= 0:
+          menu.gridColumn = 0
           menu.setCursor(Section(next), 0)
           result = true
     of mvLeft, mvRight:
@@ -975,6 +993,49 @@ proc onSettingActivated(list, row: GtkWidget, data: pointer) {.cdecl.} =
     menu.hide()
     launcher.run(screen)
 
+proc copyToClipboard(text: string) =
+  let clipboard = gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0))
+  gtk_clipboard_set_text(clipboard, cstring(text), -1)
+
+# --- Calculator -------------------------------------------------------------
+# Typing arithmetic ("2*5", "5/12") shows its result above everything else;
+# Enter copies it.
+
+proc showCalc(menu: MenuWindow, text, value: string) =
+  if text.strip() == menu.calcText and value == menu.calcResult and
+      (value.len == 0) == (menu.calcRows.len == 0):
+    return # Unchanged; keep the row (and its selection).
+  for row in menu.calcRows:
+    gtk_widget_destroy(row)
+  menu.calcRows.setLen(0)
+  menu.calcText = text.strip()
+  menu.calcResult = value
+  if value.len == 0:
+    gtk_widget_hide(menu.calcBox)
+    return
+  let icon = g_themed_icon_new("accessories-calculator")
+  menu.calcRows.add addRow(menu.calcList, icon, "= " & value,
+      menu.calcText, "Enter copies the result")
+  g_object_unref(icon)
+  gtk_widget_show(menu.calcBox)
+
+proc copyCalc(menu: MenuWindow, full: bool) =
+  if menu.calcResult.len > 0:
+    copyToClipboard(if full: menu.calcText & " = " & menu.calcResult
+                    else: menu.calcResult)
+    menu.hide()
+
+proc onCalcActivated(list, row: GtkWidget, data: pointer) {.cdecl.} =
+  data.toMenu.copyCalc(full = false)
+
+proc calcActions(menu: MenuWindow): ActionPage =
+  result = ActionPage(icon: "accessories-calculator",
+      title: "= " & menu.calcResult, subtitle: menu.calcText)
+  result.entries.add entry("edit-copy", "Copy Result", proc () =
+    menu.copyCalc(full = false))
+  result.entries.add entry("edit-copy", "Copy Expression and Result",
+    proc () = menu.copyCalc(full = true))
+
 # --- File results -----------------------------------------------------------
 
 proc homeDir(): string =
@@ -1109,10 +1170,6 @@ proc trashFile(path: string) =
     showError(error, "Unable to move the file to the trash.")
   g_object_unref(file)
 
-proc copyToClipboard(text: string) =
-  let clipboard = gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0))
-  gtk_clipboard_set_text(clipboard, cstring(text), -1)
-
 type
   AppHolderObj = object
     app: GAppInfo
@@ -1222,6 +1279,10 @@ proc onListButtonPress(list: GtkWidget, event: GdkEvent, data: pointer):
       menu.setCursor(secFiles, index)
       menu.showActions(menu.fileActions(menu.filePaths[index]))
       result = 1
+    elif list == menu.calcList and index in 0 ..< menu.calcRows.len:
+      menu.setCursor(secCalc, index)
+      menu.showActions(menu.calcActions())
+      result = 1
     elif list == menu.settingsList and index in 0 ..< menu.settingItems.len:
       menu.setCursor(secSettings, index)
       menu.showActions(menu.launcherActions(menu.settingItems[index],
@@ -1232,6 +1293,8 @@ proc onListButtonPress(list: GtkWidget, event: GdkEvent, data: pointer):
 
 proc setFilter(menu: MenuWindow, text: string) =
   gtk_widget_hide(menu.message)
+  let value = calculate(text)
+  menu.showCalc(text, value)
   if text.len == 0:
     menu.search.clear()
     menu.clearSettings()
@@ -1239,9 +1302,14 @@ proc setFilter(menu: MenuWindow, text: string) =
     if menu.search.text.len == 0:
       menu.search.setLaunchers(menu.searchOrder())
     var noResults: bool
-    let results = menu.search.update(text, noResults)
+    var results = menu.search.update(text, noResults)
     if noResults:
-      gtk_widget_show(menu.message)
+      if value.len > 0 or looksLikeMath(text):
+        # A calculation is the answer (or about to be): no "search the web
+        # for 2*5".
+        results.setLen(0)
+      else:
+        gtk_widget_show(menu.message)
     # Settings dialogs get their own list under the applications.
     var apps, settings: seq[Element]
     for element in results:
@@ -1267,7 +1335,8 @@ proc onSearchChanged(entry: GtkWidget, data: pointer) {.cdecl.} =
   menu.resultsMode = false # Typing goes back to editing the query.
   menu.closeActions()
   menu.setFilter(text)
-  if fileSearchEnabled and isFileQuery(text, fileSearchMinChars):
+  if fileSearchEnabled and not looksLikeMath(text) and
+      isFileQuery(text, fileSearchMinChars):
     # Earlier file results stay up until the new ones arrive.
     menu.files.request(text.strip())
   else:
@@ -1282,6 +1351,8 @@ proc showOptions(menu: MenuWindow) =
     let (section, index) = menu.cursor
     if index >= 0:
       case section
+      of secCalc:
+        menu.showActions(menu.calcActions())
       of secApps:
         let path = gtk_tree_path_new_from_indices(cint(index), cint(-1))
         menu.showItemActions(menu.searchView, path)
@@ -1307,6 +1378,8 @@ proc onSearchActivate(entry: GtkWidget, data: pointer) {.cdecl.} =
     let (section, index) = menu.cursor
     if index >= 0:
       case section
+      of secCalc:
+        menu.copyCalc(full = false)
       of secApps:
         let path = gtk_tree_path_new_from_indices(cint(index), cint(-1))
         gtk_icon_view_item_activated(menu.searchView, path)
@@ -1593,6 +1666,13 @@ proc buildContents(menu: MenuWindow): GtkWidget =
       gtk_label_new("No applications found"))
   let searchResults = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)
   gtk_box_pack_start(searchResults, menu.message, 0, 0, 0)
+  menu.calcBox = newSection("Calculator", menu.calcList)
+  menu.calcList.addClass("calc-results")
+  g_signal_connect(menu.calcList, "row-activated",
+      cast[GCallback](onCalcActivated), self)
+  g_signal_connect(menu.calcList, "button-press-event",
+      cast[GCallback](onListButtonPress), self)
+  gtk_box_pack_start(searchResults, menu.calcBox, 0, 0, 0)
 
   # Application grid on top with its own scrolling, then the settings and
   # files lists at their natural height. (One scrolling page for all three
@@ -1671,5 +1751,6 @@ proc newMenuWindow*(store: Store): MenuWindow =
   gtk_widget_hide(result.message)
   gtk_widget_hide(result.filesBox)
   gtk_widget_hide(result.settingsBox)
+  gtk_widget_hide(result.calcBox)
   result.reload()
   gtk_toggle_button_set_active(result.defaultButton, 1)
